@@ -940,6 +940,7 @@ function createStorage(options) {
       devicePreferences: {},
       servers: [],
       networkShares: [],
+      theaterAvrRooms: [],
       setup_token: generateSetupToken()
     });
   }
@@ -1047,12 +1048,40 @@ function createStorage(options) {
           .map((sh) => normalizeNetworkShare(sh))
       : [];
 
+    const theaterAvrRooms = Array.isArray(config.theaterAvrRooms)
+      ? config.theaterAvrRooms
+          .filter((r) => r && typeof r === 'object' && !Array.isArray(r))
+          .map((r) => {
+            const serverId = typeof r.server_id === 'string' ? r.server_id.trim() : '';
+            const host = typeof r.host === 'string' ? r.host.trim() : '';
+            const port = Number.isInteger(Number(r.port)) && Number(r.port) >= 1 && Number(r.port) <= 65535
+              ? Number(r.port)
+              : 1984;
+            if (!serverId || !host) return null;
+            const clean = {
+              server_id: serverId,
+              name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : host,
+              host,
+              port,
+              use_tls: Boolean(r.use_tls),
+              layout: typeof r.layout === 'string' && r.layout.trim() ? r.layout.trim() : null,
+              software_version: typeof r.software_version === 'string' && r.software_version.trim() ? r.software_version.trim() : null,
+            };
+            if (typeof r.avr_token === 'string' && r.avr_token.trim()) {
+              clean.avr_token = r.avr_token.trim();
+            }
+            return clean;
+          })
+          .filter(Boolean)
+      : [];
+
     return {
       version: Number(config.version) || 1,
       globalPreferences,
       devicePreferences,
       servers: normalizeServers(config.servers),
       networkShares,
+      theaterAvrRooms,
       setup_token: setupToken
     };
   }

@@ -15,6 +15,76 @@ export default function Services({ config, reloadConfig, onToast }) {
   const [dropPrompt, setDropPrompt] = useState(null);
   const [busy, setBusy] = useState(false);
   const [tests, setTests] = useState({});
+  const [theaterRooms, setTheaterRooms] = useState([]);
+  const [theaterLoading, setTheaterLoading] = useState(false);
+  const [theaterHost, setTheaterHost] = useState('');
+  const [theaterPort, setTheaterPort] = useState('1986');
+  const [theaterTls, setTheaterTls] = useState(false);
+  const [theaterPin, setTheaterPin] = useState('');
+  const [theaterBusy, setTheaterBusy] = useState(false);
+  const [theaterQrModal, setTheaterQrModal] = useState(null);
+
+  async function loadTheaterRooms() {
+    setTheaterLoading(true);
+    try {
+      const res = await api.theaterAvrRooms();
+      setTheaterRooms(Array.isArray(res?.rooms) ? res.rooms : []);
+    } catch (_) {
+    } finally {
+      setTheaterLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadTheaterRooms();
+  }, []);
+
+  async function pairTheaterRoom(e) {
+    e?.preventDefault?.();
+    setTheaterBusy(true);
+    try {
+      const res = await api.theaterAvrPair({
+        host: theaterHost.trim(),
+        port: Number(theaterPort) || 1984,
+        use_tls: theaterTls,
+        pin: theaterPin.trim(),
+      });
+      setTheaterPin('');
+      await loadTheaterRooms();
+      await reloadConfig?.();
+      onToast?.(`Paired ${res?.room?.name || 'Theater Audio room'} — syncing to SpatialFin clients`, 'success');
+    } catch (err) {
+      onToast?.('Theater pairing failed: ' + err.message, 'error');
+    } finally {
+      setTheaterBusy(false);
+    }
+  }
+
+  async function showTheaterQr(room) {
+    setTheaterBusy(true);
+    try {
+      const qr = await api.theaterAvrQr(room.server_id);
+      setTheaterQrModal(qr);
+    } catch (err) {
+      onToast?.('Failed to mint pairing QR: ' + err.message, 'error');
+    } finally {
+      setTheaterBusy(false);
+    }
+  }
+
+  async function removeTheaterRoom(room) {
+    setTheaterBusy(true);
+    try {
+      await api.theaterAvrRemove(room.server_id);
+      await loadTheaterRooms();
+      await reloadConfig?.();
+      onToast?.(`Removed ${room.name}`, 'success');
+    } catch (err) {
+      onToast?.('Remove failed: ' + err.message, 'error');
+    } finally {
+      setTheaterBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!dirty) {
@@ -94,6 +164,113 @@ export default function Services({ config, reloadConfig, onToast }) {
       )}
 
       <ServiceCard
+        title="Theater Audio (spatialfin-avr)"
+        subtitle="Pair once here — automatically discovered & paired on every SpatialFin phone and headset"
+        icon="globe"
+        status={theaterRooms.some((r) => r.companion_paired) ? 'connected' : theaterRooms.length > 0 ? 'warning' : 'inactive'}
+      >
+        <div className="col" style={{ gap: 10 }}>
+          {theaterRooms.length > 0 ? (
+            theaterRooms.map((room) => (
+              <div
+                key={room.server_id}
+                className="row between wrap"
+                style={{
+                  gap: 10,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--stroke-1)',
+                  background: 'rgba(255,255,255,0.02)',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--t-0)' }}>
+                    {room.name} {room.layout ? `(${room.layout})` : ''}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--t-2)' }}>
+                    {room.use_tls ? 'https' : 'http'}://{room.host}:{room.port} ·{' '}
+                    {room.companion_paired ? 'Auto-syncs to all SpatialFin clients' : 'Discovered via mDNS — pair to enable auto-sync'}
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  {room.companion_paired ? (
+                    <>
+                      <button type="button" className="btn sm" disabled={theaterBusy} onClick={() => showTheaterQr(room)}>
+                        Show QR / PIN
+                      </button>
+                      <button type="button" className="btn sm danger" disabled={theaterBusy} onClick={() => removeTheaterRoom(room)}>
+                        Remove
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      onClick={() => {
+                        setTheaterHost(room.host);
+                        setTheaterPort(String(room.port));
+                        setTheaterTls(Boolean(room.use_tls));
+                      }}
+                    >
+                      Use This Room
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          ) : (
+            <div style={{ fontSize: 12.5, color: 'var(--t-2)' }}>
+              {theaterLoading ? 'Scanning LAN for spatialfin-avr rooms…' : 'No spatialfin-avr rooms paired yet. Enter host/port and a 6-digit PIN from `spatialfin-avr pair-pin` below.'}
+            </div>
+          )}
+
+          <form onSubmit={pairTheaterRoom} className="col" style={{ gap: 8, marginTop: 4 }}>
+            <Row label="AVR Host & Port" hint="IP or hostname running spatialfin-avr.">
+              <div className="row" style={{ gap: 8 }}>
+                <input
+                  className="input"
+                  placeholder="192.168.1.90"
+                  value={theaterHost}
+                  onChange={(e) => setTheaterHost(e.target.value)}
+                  style={{ flex: 2 }}
+                />
+                <input
+                  className="input"
+                  placeholder="1986"
+                  value={theaterPort}
+                  onChange={(e) => setTheaterPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                  style={{ width: 92 }}
+                />
+              </div>
+            </Row>
+            <Row label="6-Digit Pairing PIN" hint="Run `docker exec spatialfin-avr spatialfin-avr pair-pin` to generate.">
+              <input
+                className="input"
+                placeholder="123456"
+                value={theaterPin}
+                onChange={(e) => setTheaterPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              />
+            </Row>
+            <Row label="Use TLS (HTTPS / WSS)">
+              <Toggle on={theaterTls} onChange={setTheaterTls}/>
+            </Row>
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn sm" disabled={theaterLoading} onClick={loadTheaterRooms}>
+                Refresh LAN
+              </button>
+              <button
+                type="submit"
+                className="btn sm primary"
+                disabled={theaterBusy || !theaterHost.trim() || theaterPin.length !== 6}
+              >
+                {theaterBusy ? 'Pairing…' : 'Pair Room'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </ServiceCard>
+
+      <ServiceCard
         title="Seerr"
         subtitle="Overseerr / Jellyseerr requests"
         icon="globe"
@@ -165,6 +342,36 @@ export default function Services({ config, reloadConfig, onToast }) {
           <Icon name="check" size={13}/> {busy ? 'Saving…' : 'Save Services'}
         </button>
       </div>
+
+      {theaterQrModal && (
+        <Modal
+          title={`Pair ${theaterQrModal.name || 'Theater Audio'}`}
+          eyebrow="Scan in SpatialFin → Cast → Theater Audio"
+          width={420}
+          onClose={() => setTheaterQrModal(null)}
+          footer={
+            <button type="button" className="btn primary" onClick={() => setTheaterQrModal(null)}>
+              Done
+            </button>
+          }
+        >
+          <div className="col" style={{ alignItems: 'center', gap: 12, textAlign: 'center' }}>
+            {theaterQrModal.qr_data_url && (
+              <img
+                src={theaterQrModal.qr_data_url}
+                alt="Theater Audio Pairing QR"
+                style={{ width: 240, height: 240, borderRadius: 12, background: '#fff', padding: 8 }}
+              />
+            )}
+            <div style={{ fontSize: 24, fontWeight: 700, letterSpacing: '0.18em', color: 'var(--t-0)' }}>
+              {theaterQrModal.pin}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--t-2)' }}>
+              {theaterQrModal.host}:{theaterQrModal.port} · Single-use PIN (valid 2 min)
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {dropPrompt && (
         <Modal

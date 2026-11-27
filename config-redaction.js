@@ -140,6 +140,21 @@ function redactConfigForExport(config) {
     });
   }
 
+  if (Array.isArray(cloned.theaterAvrRooms)) {
+    cloned.theaterAvrRooms = cloned.theaterAvrRooms.map((room) => {
+      if (!room || typeof room !== 'object') return room;
+      const copy = { ...room };
+      const hasToken = typeof copy.avr_token === 'string' && copy.avr_token.trim().length > 0;
+      copy.has_avr_token = hasToken;
+      if (hasToken) {
+        copy.avr_token = SECRET_PLACEHOLDER;
+      } else {
+        delete copy.avr_token;
+      }
+      return copy;
+    });
+  }
+
   return cloned;
 }
 
@@ -547,6 +562,28 @@ function restoreRedactedSecrets(mergedDraft, current, options = {}) {
         }
       }
     }
+  }
+
+  // 5. Theater Audio (spatialfin-avr) room tokens
+  const existingTheaterById = new Map();
+  for (const room of Array.isArray(current && current.theaterAvrRooms) ? current.theaterAvrRooms : []) {
+    if (!room || typeof room !== 'object' || !isNonEmptyString(room.server_id)) continue;
+    if (isNonEmptyString(room.avr_token)) {
+      existingTheaterById.set(room.server_id.trim(), room.avr_token.trim());
+    }
+  }
+  const theaterRooms = Array.isArray(mergedDraft.theaterAvrRooms) ? mergedDraft.theaterAvrRooms : [];
+  for (const room of theaterRooms) {
+    if (!room || typeof room !== 'object') continue;
+    if (room.avr_token === SECRET_PLACEHOLDER) {
+      const stored = isNonEmptyString(room.server_id) ? existingTheaterById.get(room.server_id.trim()) : null;
+      if (stored) {
+        room.avr_token = stored;
+      } else {
+        delete room.avr_token;
+      }
+    }
+    delete room.has_avr_token;
   }
 
   const errorCode =

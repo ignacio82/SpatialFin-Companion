@@ -131,6 +131,7 @@ const APP_VERSION = (() => {
 const TOKEN_CORS_PATHS = new Set([
   '/api/fcast/receivers',
   '/api/fcast/ws-ticket',
+  '/api/theater-avr/rooms',
   '/api/preferences',
   '/api/v1/config',
   '/api/v1/auth/authorize-quick-connect',
@@ -949,6 +950,7 @@ function createCompanionApp(options = {}) {
   const MAX_FCAST_WS_TICKETS = 32;
   const activeRegisteredFCastReceivers = new Map(); // id -> { ip, port, name, lastSeen }
   const activeMdnsFCastReceivers = new Map(); // id -> { ip, port, name, lastSeen }
+  const activeMdnsTheaterAvrRooms = new Map(); // server_id -> { server_id, name, host, port, use_tls, layout, software_version, lastSeen }
   const MAX_REGISTERED_FCAST_RECEIVERS = 64;
   const recentHandoffAttempts = new Map(); // key -> expiresAtMs (max 32, 75s TTL)
   const MAX_RECENT_HANDOFF_ATTEMPTS = 32;
@@ -5743,6 +5745,262 @@ function createCompanionApp(options = {}) {
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Theater Audio (spatialfin-avr) Discovery, Admin Pairing & Client Broker
+  // ---------------------------------------------------------------------------
+  const THEATER_AVR_ID_REGEX = /^avr-[0-9a-f-]{8,64}$/i;
+
+  function buildTheaterAvrBaseUrl(host, port, useTls) {
+    const scheme = useTls ? 'https' : 'http';
+    const cleanHost = stripBrackets(String(host || '').trim());
+    const formattedHost = cleanHost.includes(':') ? `[${cleanHost}]` : cleanHost;
+    return `${scheme}://${formattedHost}:${port}`;
+  }
+
+  function parseTheaterAvrHostPort(rawHost, fallbackPort = 1984, fallbackTls = false) {
+    let text = String(rawHost || '').trim();
+    let useTls = Boolean(fallbackTls);
+    if (/^https:\/\//i.test(text)) { useTls = true; text = text.slice(8); }
+    else if (/^http:\/\//i.test(text)) { useTls = false; text = text.slice(7); }
+    text = text.split('/')[0].split('?')[0].split('#')[0].trim();
+    let host = text;
+    let port = Number(fallbackPort) || 1984;
+    if (text.startsWith('[')) {
+      const end = text.indexOf(']');
+      if (end > 1) {
+        host = text.slice(1, end);
+        const tail = text.slice(end + 1);
+        if (tail.startsWith(':')) {
+          const p = Number(tail.slice(1));
+          if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+        }
+      }
+    } else {
+      const first = text.indexOf(':');
+      const last = text.lastIndexOf(':');
+      if (first > 0 && first === last) {
+        const p = Number(text.slice(last + 1));
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+          host = text.slice(0, last).trim();
+          port = p;
+        }
+      }
+    }
+    return { host, port, useTls };
+  }
+
+  function getMergedTheaterAvrRooms() {
+    const now = Date.now();
+    for (const [id, rec] of activeMdnsTheaterAvrRooms.entries()) {
+      if (now - rec.lastSeen > 120_000) activeMdnsTheaterAvrRooms.delete(id);
+    }
+    const merged = new Map();
+    for (const rec of activeMdnsTheaterAvrRooms.values()) {
+      merged.set(rec.server_id, {
+        server_id: rec.server_id,
+        name: rec.name,
+        host: rec.host,
+        port: rec.port,
+        use_tls: Boolean(rec.use_tls),
+        layout: rec.layout || null,
+        software_version: rec.software_version || null,
+        companion_paired: false,
+        online: true,
+        source: 'mdns',
+      });
+    }
+    for (const room of Array.isArray(appConfig.theaterAvrRooms) ? appConfig.theaterAvrRooms : []) {
+      const mdns = merged.get(room.server_id);
+      merged.set(room.server_id, {
+        server_id: room.server_id,
+        name: room.name || mdns?.name || room.host,
+        host: mdns?.host || room.host,
+        port: mdns?.port || room.port,
+        use_tls: mdns ? Boolean(mdns.use_tls) : Boolean(room.use_tls),
+        layout: room.layout || mdns?.layout || null,
+        software_version: room.software_version || mdns?.software_version || null,
+        companion_paired: Boolean(typeof room.avr_token === 'string' && room.avr_token.trim()),
+        online: Boolean(mdns),
+        source: 'configured',
+      });
+    }
+    return Array.from(merged.values());
+  }
+
+  adminRouter.get('/theater-avr/rooms', (_req, res) => {
+    return res.json({ rooms: getMergedTheaterAvrRooms() });
+  });
+
+  adminRouter.post('/theater-avr/pair', async (req, res) => {
+    if (storage.isVacuumInFlight()) return sendMaintenance503(res);
+    const body = req.body || {};
+    let parsedHost = body.host;
+    let parsedPort = body.port || 1984;
+    let parsedTls = Boolean(body.use_tls ?? body.useTls);
+    let pin = String(body.pin || '').replace(/\D/g, '').trim();
+
+    if (typeof body.qr_uri === 'string' && body.qr_uri.trim()) {
+      try {
+        const u = new URL(body.qr_uri.trim());
+        parsedHost = u.searchParams.get('host') || parsedHost;
+        parsedPort = Number(u.searchParams.get('port')) || parsedPort;
+        parsedTls = u.searchParams.get('tls') === '1';
+        pin = String(u.searchParams.get('pin') || pin).replace(/\D/g, '').trim();
+      } catch (_) {
+        return res.status(400).json({ error: 'Invalid spatialfin-avr QR URI', error_code: 'invalid_request' });
+      }
+    }
+
+    const endpoint = parseTheaterAvrHostPort(parsedHost, parsedPort, parsedTls);
+    if (!endpoint.host || endpoint.port < 1 || endpoint.port > 65535) {
+      return res.status(400).json({ error: 'Valid host and port are required', error_code: 'invalid_request' });
+    }
+    if (pin.length !== 6) {
+      return res.status(400).json({ error: 'A 6-digit pairing PIN is required', error_code: 'invalid_request' });
+    }
+
+    const baseUrl = buildTheaterAvrBaseUrl(endpoint.host, endpoint.port, endpoint.useTls);
+    const companionClientId = `companion-${String(appConfig.instance_id || 'server').slice(0, 24)}`;
+    try {
+      const claimRes = await safeHttpJson(`${baseUrl}/api/v1/pair/claim`, {
+        method: 'POST',
+        body: {
+          pin,
+          client_id: companionClientId,
+          client_name: 'SpatialFin Companion',
+        },
+        timeoutMs: 8_000,
+        maxRedirects: 0,
+      });
+      if (claimRes.status !== 200 || !claimRes.data?.avr_token || !claimRes.data?.server_id) {
+        const msg = claimRes.data?.message || claimRes.data?.error || `AVR rejected pairing (HTTP ${claimRes.status})`;
+        return res.status(claimRes.status >= 400 && claimRes.status < 500 ? claimRes.status : 502).json({
+          error: msg,
+          error_code: claimRes.data?.error_code || 'pairing_failed',
+        });
+      }
+      const avrToken = String(claimRes.data.avr_token).trim();
+      const serverId = String(claimRes.data.server_id).trim();
+      let info = null;
+      try {
+        const infoRes = await safeHttpJson(`${baseUrl}/api/v1/info`, {
+          headers: { Authorization: `Bearer ${avrToken}` },
+          timeoutMs: 5_000,
+          maxRedirects: 0,
+        });
+        if (infoRes.status === 200 && infoRes.data && typeof infoRes.data === 'object') {
+          info = infoRes.data;
+        }
+      } catch (_) {}
+
+      const nextRoom = {
+        server_id: serverId,
+        name: (info?.server_name && String(info.server_name).trim()) || String(body.name || '').trim() || endpoint.host,
+        host: endpoint.host,
+        port: endpoint.port,
+        use_tls: endpoint.useTls,
+        layout: info?.layout || null,
+        software_version: info?.software_version || null,
+        avr_token: avrToken,
+      };
+
+      await withConfigLock(async () => {
+        const draft = structuredClone(appConfig);
+        const existing = Array.isArray(draft.theaterAvrRooms) ? draft.theaterAvrRooms : [];
+        draft.theaterAvrRooms = [
+          nextRoom,
+          ...existing.filter((r) => r && r.server_id !== serverId),
+        ];
+        appConfig = storage.saveConfig(draft, { reason: 'pair-theater-avr' });
+      });
+      broadcastConfigChanged();
+
+      return res.json({
+        room: {
+          server_id: nextRoom.server_id,
+          name: nextRoom.name,
+          host: nextRoom.host,
+          port: nextRoom.port,
+          use_tls: nextRoom.use_tls,
+          layout: nextRoom.layout,
+          software_version: nextRoom.software_version,
+          companion_paired: true,
+        },
+      });
+    } catch (err) {
+      if (err instanceof SsrfBlockedError) {
+        return res.status(400).json({ error: err.message, error_code: 'ssrf_blocked' });
+      }
+      return res.status(502).json({ error: err.message || 'Failed to contact spatialfin-avr', error_code: 'upstream_error' });
+    }
+  });
+
+  adminRouter.post('/theater-avr/rooms/:serverId/qr', async (req, res) => {
+    const serverId = String(req.params.serverId || '').trim();
+    const room = (Array.isArray(appConfig.theaterAvrRooms) ? appConfig.theaterAvrRooms : [])
+      .find((r) => r && r.server_id === serverId);
+    if (!room || !room.avr_token) {
+      return res.status(404).json({ error: 'Paired Theater Audio room not found', error_code: 'not_found' });
+    }
+    const baseUrl = buildTheaterAvrBaseUrl(room.host, room.port, room.use_tls);
+    try {
+      const pinRes = await safeHttpJson(`${baseUrl}/api/v1/pair/pin`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${room.avr_token}` },
+        body: {},
+        timeoutMs: 8_000,
+        maxRedirects: 0,
+      });
+      if (pinRes.status !== 200 || !pinRes.data?.pin || !pinRes.data?.qr_uri) {
+        return res.status(502).json({
+          error: pinRes.data?.message || `Failed to mint pairing PIN (HTTP ${pinRes.status})`,
+          error_code: pinRes.data?.error_code || 'upstream_error',
+        });
+      }
+      const qrDataUrl = await qrcode.toDataURL(pinRes.data.qr_uri, { width: 280, margin: 2 });
+      return res.json({
+        server_id: room.server_id,
+        name: room.name,
+        host: room.host,
+        port: room.port,
+        use_tls: Boolean(room.use_tls),
+        pin: pinRes.data.pin,
+        qr_uri: pinRes.data.qr_uri,
+        qr_data_url: qrDataUrl,
+        expires_at_s: pinRes.data.expires_at_s,
+      });
+    } catch (err) {
+      return res.status(502).json({ error: err.message || 'Failed to mint QR', error_code: 'upstream_error' });
+    }
+  });
+
+  adminRouter.delete('/theater-avr/rooms/:serverId', async (req, res) => {
+    if (storage.isVacuumInFlight()) return sendMaintenance503(res);
+    const serverId = String(req.params.serverId || '').trim();
+    const room = (Array.isArray(appConfig.theaterAvrRooms) ? appConfig.theaterAvrRooms : [])
+      .find((r) => r && r.server_id === serverId);
+    if (room && room.avr_token) {
+      const baseUrl = buildTheaterAvrBaseUrl(room.host, room.port, room.use_tls);
+      const companionClientId = `companion-${String(appConfig.instance_id || 'server').slice(0, 24)}`;
+      try {
+        await safeHttpJson(`${baseUrl}/api/v1/clients/${encodeURIComponent(companionClientId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${room.avr_token}` },
+          timeoutMs: 4_000,
+          maxRedirects: 0,
+        });
+      } catch (_) {}
+    }
+    await withConfigLock(async () => {
+      const draft = structuredClone(appConfig);
+      draft.theaterAvrRooms = (Array.isArray(draft.theaterAvrRooms) ? draft.theaterAvrRooms : [])
+        .filter((r) => r && r.server_id !== serverId);
+      appConfig = storage.saveConfig(draft, { reason: 'remove-theater-avr' });
+    });
+    broadcastConfigChanged();
+    return res.json({ removed: true });
+  });
+
   app.use('/api/admin', adminRouter);
 
   // ---------------------------------------------------------------------------
@@ -5838,6 +6096,24 @@ function createCompanionApp(options = {}) {
         });
     } else {
       cloned.networkShares = [];
+    }
+
+    // Never leak Companion's own spatialfin-avr Bearer tokens in /api/v1/config.
+    if (Array.isArray(cloned.theaterAvrRooms)) {
+      cloned.theaterAvrRooms = cloned.theaterAvrRooms
+        .filter((r) => r && typeof r === 'object')
+        .map((r) => ({
+          server_id: r.server_id,
+          name: r.name,
+          host: r.host,
+          port: r.port,
+          use_tls: Boolean(r.use_tls),
+          layout: r.layout || null,
+          software_version: r.software_version || null,
+          companion_paired: Boolean(typeof r.avr_token === 'string' && r.avr_token.trim()),
+        }));
+    } else {
+      cloned.theaterAvrRooms = [];
     }
 
     return { payload: cloned, isQcBroker, deviceId };
@@ -6073,6 +6349,53 @@ function createCompanionApp(options = {}) {
     for (const [id, rec] of activeMdnsFCastReceivers.entries()) merged.set(id, rec);
     for (const [id, rec] of activeRegisteredFCastReceivers.entries()) merged.set(id, rec);
     return res.json(Array.from(merged.values()));
+  });
+
+  app.get('/api/theater-avr/rooms', failedTokenLimiter, requireSetupTokenOrAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(getMergedTheaterAvrRooms());
+  });
+
+  app.post('/api/theater-avr/rooms/:serverId/pair-pin', failedTokenLimiter, requireSetupTokenOrAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const serverId = String(req.params.serverId || '').trim();
+    const room = (Array.isArray(appConfig.theaterAvrRooms) ? appConfig.theaterAvrRooms : [])
+      .find((r) => r && r.server_id === serverId);
+    if (!room || !room.avr_token) {
+      return res.status(404).json({ error: 'Paired Theater Audio room not found', error_code: 'not_found' });
+    }
+    const baseUrl = buildTheaterAvrBaseUrl(room.host, room.port, room.use_tls);
+    try {
+      const pinRes = await safeHttpJson(`${baseUrl}/api/v1/pair/pin`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${room.avr_token}` },
+        body: {},
+        timeoutMs: 8_000,
+        maxRedirects: 0,
+      });
+      if (pinRes.status !== 200 || !pinRes.data?.pin) {
+        return res.status(502).json({
+          error: pinRes.data?.message || `Failed to mint pairing PIN (HTTP ${pinRes.status})`,
+          error_code: pinRes.data?.error_code || 'upstream_error',
+        });
+      }
+      return res.json({
+        server_id: room.server_id,
+        name: room.name,
+        host: room.host,
+        port: room.port,
+        use_tls: Boolean(room.use_tls),
+        layout: room.layout || null,
+        pin: pinRes.data.pin,
+        qr_uri: pinRes.data.qr_uri || null,
+        expires_at_s: pinRes.data.expires_at_s || null,
+      });
+    } catch (err) {
+      if (err instanceof SsrfBlockedError) {
+        return res.status(400).json({ error: err.message, error_code: 'ssrf_blocked' });
+      }
+      return res.status(502).json({ error: err.message || 'Failed to contact spatialfin-avr', error_code: 'upstream_error' });
+    }
   });
 
   app.post('/api/fcast/ws-ticket', wsTicketLimiter, failedTokenLimiter, requireSetupTokenOrAdmin, (_req, res) => {
@@ -6496,6 +6819,45 @@ function createCompanionApp(options = {}) {
         activeMdnsFCastReceivers.delete(`${valid.ip}:${valid.port}`);
       });
 
+      const theaterAvrBrowser = bonjour.find({ type: 'spatialfin-avr' });
+      const extractValidTheaterAvrService = (service) => {
+        if (!service || !service.txt) return null;
+        const txt = service.txt;
+        if (String(txt.v || '').trim() !== '1') return null;
+        const serverId = String(txt.id || '').trim();
+        if (!THEATER_AVR_ID_REGEX.test(serverId)) return null;
+        if (String(txt.auth || '').trim().toLowerCase() !== 'bearer') return null;
+        const addrs = Array.isArray(service.addresses) ? service.addresses : [];
+        const validIps = addrs
+          .map((a) => stripBrackets(String(a || '').split('%')[0].trim()))
+          .filter((a) => net.isIP(a) && isPrivateOrLanIp(a, { allowCgnat: true }));
+        const ip = validIps.find((a) => net.isIPv4(a)) || validIps[0];
+        if (!ip) return null;
+        const port = Number(service.port) || 1984;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+        return {
+          server_id: serverId,
+          name: String(txt.name || service.name || ip).trim(),
+          host: ip,
+          port,
+          use_tls: String(txt.tls || '').trim() === '1',
+          layout: txt.layout ? String(txt.layout).trim() : null,
+          software_version: txt.sw ? String(txt.sw).trim() : null,
+          lastSeen: Date.now(),
+        };
+      };
+
+      theaterAvrBrowser.on('up', (service) => {
+        const valid = extractValidTheaterAvrService(service);
+        if (!valid) return;
+        activeMdnsTheaterAvrRooms.set(valid.server_id, valid);
+      });
+
+      theaterAvrBrowser.on('down', (service) => {
+        const id = service?.txt?.id && String(service.txt.id).trim();
+        if (id) activeMdnsTheaterAvrRooms.delete(id);
+      });
+
       const pollTimer = setInterval(() => {
         try {
           fcastBrowser.update();
@@ -6506,6 +6868,11 @@ function createCompanionApp(options = {}) {
             if (activeMdnsFCastReceivers.has(id)) {
               activeMdnsFCastReceivers.get(id).lastSeen = Date.now();
             }
+          }
+          theaterAvrBrowser.update();
+          for (const service of theaterAvrBrowser.services || []) {
+            const valid = extractValidTheaterAvrService(service);
+            if (valid) activeMdnsTheaterAvrRooms.set(valid.server_id, valid);
           }
         } catch (_) {}
       }, 30_000);

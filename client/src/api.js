@@ -129,6 +129,12 @@ export const api = {
   databaseStats:     ()                      => request('GET',  '/api/admin/database/stats'),
   databaseVacuum:    ()                      => request('POST', '/api/admin/database/vacuum'),
 
+  // Theater Audio (spatialfin-avr)
+  theaterAvrRooms:   ()                      => request('GET',    '/api/admin/theater-avr/rooms'),
+  theaterAvrPair:    (body)                  => request('POST',   '/api/admin/theater-avr/pair', body),
+  theaterAvrQr:      (serverId)              => request('POST',   '/api/admin/theater-avr/rooms/' + encodeURIComponent(serverId) + '/qr', {}),
+  theaterAvrRemove:  (serverId)              => request('DELETE', '/api/admin/theater-avr/rooms/' + encodeURIComponent(serverId)),
+
   // Device setup & TV pairing
   tvSubnetHint:      ()                      => request('GET',  '/api/admin/tv-pairing/subnet-hint'),
   tvDiscover:        (body = {})             => request('POST', '/api/admin/tv-pairing/discover', body),
