@@ -3,6 +3,7 @@ import Icon from '../components/Icon.jsx';
 import Segmented from '../components/Segmented.jsx';
 import StatusDot from '../components/StatusDot.jsx';
 import { api } from '../api.js';
+import { copyTextToClipboard } from '../clipboard.js';
 import { useWebSocketEvent } from '../ws.js';
 import { ago } from '../format.js';
 
@@ -87,9 +88,10 @@ export default function Logs({ onToast }) {
     } catch (e) { onToast?.('Delete failed: ' + e.message, 'error'); }
   }
 
-  function copyVisible() {
+  async function copyVisible() {
     const text = filtered.map((l) => `${l.t || l.timestamp || ''}  ${l.lvl || l.level || ''}  ${l.src || l.source || ''}  ${l.msg || l.message || ''}`).join('\n');
-    navigator.clipboard.writeText(text).then(() => onToast?.('Copied visible lines', 'success')).catch(() => onToast?.('Copy failed', 'error'));
+    const ok = await copyTextToClipboard(text);
+    onToast?.(ok ? 'Copied visible lines' : 'Copy failed', ok ? 'success' : 'error');
   }
 
   const filtered = lines.filter((l) => {

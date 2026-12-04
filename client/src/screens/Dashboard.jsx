@@ -6,6 +6,7 @@ import Sparkline from '../components/Sparkline.jsx';
 import Modal from '../components/Modal.jsx';
 import TvPairingModal from '../components/TvPairingModal.jsx';
 import { api } from '../api.js';
+import { copyTextToClipboard } from '../clipboard.js';
 import { useWebSocketEvent } from '../ws.js';
 import { fmtBytes, fmtMinutes, ago, shortAgo, fmtTime } from '../format.js';
 
@@ -88,12 +89,9 @@ export default function Dashboard({ config, version, onNavigate, onToast, onRequ
   }
 
   async function copyToken() {
-    try {
-      await navigator.clipboard.writeText(setupToken);
-      onToast?.('Token copied', 'success');
-    } catch (_) {
-      onToast?.('Copy failed', 'error');
-    }
+    if (!setupToken) return;
+    const ok = await copyTextToClipboard(setupToken);
+    onToast?.(ok ? 'Token copied' : 'Copy failed', ok ? 'success' : 'error');
   }
 
   const nowPlaying = recentSessions.find((s) => s.completed === 0 || s.completed === false) || null;
@@ -173,13 +171,26 @@ export default function Dashboard({ config, version, onNavigate, onToast, onRequ
                   ? (setupToken || 'no token configured')
                   : (setupToken ? setupToken.slice(0, 6) + '•'.repeat(Math.max(0, setupToken.length - 6)) : '—')}
               </div>
-              <button className="btn icon-only sm" onClick={() => setTokenVisible((v) => !v)} title="Reveal token">
+              <button
+                type="button"
+                className="btn icon-only sm"
+                onClick={() => setTokenVisible((v) => !v)}
+                title={tokenVisible ? 'Hide token' : 'Reveal token'}
+                aria-label={tokenVisible ? 'Hide setup token' : 'Reveal setup token'}
+              >
                 <Icon name="eye" size={13}/>
               </button>
-              <button className="btn icon-only sm" onClick={copyToken} title="Copy token" disabled={!setupToken}>
+              <button
+                type="button"
+                className="btn icon-only sm"
+                onClick={copyToken}
+                title="Copy token"
+                aria-label="Copy setup token"
+                disabled={!setupToken}
+              >
                 <Icon name="copy" size={13}/>
               </button>
-              <button className="btn sm" onClick={rotateToken} title="Rotate token">
+              <button type="button" className="btn sm" onClick={rotateToken} title="Rotate token">
                 <Icon name="rotate" size={13}/> Rotate
               </button>
             </div>
