@@ -383,12 +383,12 @@ function isInLoopbackAllowlist(hostname, port, allowlist) {
   return false;
 }
 
-function validateIpForPolicy(ip, policy, { port, selfPort, allowLoopback = false } = {}) {
+function validateIpForPolicy(ip, policy, { port, selfPort, allowLoopback = false, allowSelfTarget = false } = {}) {
   const clean = stripBrackets(ip);
   if (!net.isIP(clean)) {
     throw new SsrfBlockedError(`Invalid IP address: ${ip}`);
   }
-  if (port !== undefined && isSelfSsrfTarget(clean, port, selfPort)) {
+  if (!allowSelfTarget && port !== undefined && isSelfSsrfTarget(clean, port, selfPort)) {
     throw new SsrfBlockedError(`Refused self-SSRF target ${clean}:${port}`);
   }
   if (isLoopbackIp(clean)) {
@@ -484,6 +484,8 @@ function validateInitialUrl(rawUrl, policy = POLICY_PUBLIC_OR_LAN, options = {})
       isInLoopbackAllowlist(rawHost, port, options.legacyLoopbackAllowlist)
     );
 
+  const allowSelfTarget = Boolean(options.allowSelfTarget);
+
   const ipVersion = net.isIP(rawHost);
   if (policy === POLICY_RECEIVER_LAN_HTTP_ONLY && !ipVersion) {
     throw new SsrfBlockedError('Receiver target must be a literal RFC 1918 IPv4 or ULA IPv6 address');
@@ -497,12 +499,13 @@ function validateInitialUrl(rawUrl, policy = POLICY_PUBLIC_OR_LAN, options = {})
       port,
       selfPort: options.selfPort,
       allowLoopback,
+      allowSelfTarget,
     });
   } else if (isSyntacticLoopbackHost(rawHost)) {
     if (!allowLoopback) {
       throw new SsrfBlockedError(`Loopback hostname ${rawHost} is not allowed`);
     }
-    if (isSelfSsrfTarget('127.0.0.1', port, options.selfPort)) {
+    if (!allowSelfTarget && isSelfSsrfTarget('127.0.0.1', port, options.selfPort)) {
       throw new SsrfBlockedError(`Refused self-SSRF target ${rawHost}:${port}`);
     }
   }

@@ -894,8 +894,20 @@ function createCompanionApp(options = {}) {
         err.errorCode = 'invalid_request';
         throw err;
       }
+      if (parsed.search || parsed.hash) {
+        const err = new Error('Companion URL must not include a query string or fragment');
+        err.status = 400;
+        err.errorCode = 'invalid_request';
+        throw err;
+      }
       if (forHandoff) {
-        validateInitialUrl(parsed.toString(), POLICY_PRIVATE_LAN_ONLY, { selfPort: getActualPort() });
+        // companionUrl is the callback URL sent to the TV/XR device so it can pull config from
+        // this Companion server, so Companion's own LAN IP + port must be permitted while still
+        // enforcing PRIVATE_LAN_ONLY (no loopback, link-local/IMDS, multicast, or public IPs).
+        validateInitialUrl(parsed.toString(), POLICY_PRIVATE_LAN_ONLY, {
+          selfPort: getActualPort(),
+          allowSelfTarget: true,
+        });
       }
       return parsed.toString().replace(/\/+$/, '');
     }

@@ -35,11 +35,12 @@ const {
   buildJellyfinAuthHeadersForInstance,
 } = require('../index');
 
-test('normalizeManualCode enforces strict 6-char Crockford Base32', () => {
+test('normalizeManualCode enforces 6-char Crockford Base32 with legacy Android U compatibility', () => {
   assert.equal(normalizeManualCode('k7p-9m2'), 'K7P9M2');
   assert.equal(normalizeManualCode(' K7P 9M2 '), 'K7P9M2');
+  assert.equal(normalizeManualCode('k7u-9m2'), 'K7U9M2'); // SpatialFin Android <= 2.7.86 compat
   assert.equal(normalizeManualCode('ab-12c!'), '');
-  assert.equal(normalizeManualCode('ILOU12'), ''); // I, L, O, U excluded from Crockford Base32
+  assert.equal(normalizeManualCode('ILOU12'), ''); // I, L, O excluded
   assert.equal(normalizeManualCode('ABCDEFG'), '');
 });
 
@@ -499,6 +500,52 @@ test('Stage 2 parseSetupUrlQr, buildCompanionHandoffPayload, and v2 handoff with
     assert.equal(json.status, 'done');
     assert.equal(json.deviceName, 'Galaxy XR');
     assert.equal(v2Calls, 1);
+
+    // Regression: TvPairingModal pre-fills companionUrl with defaultCompanionUrl (Companion's
+    // own LAN IP + port). Handoff must accept Companion's own LAN IP:port as the callback URL
+    // for both QR and manual code flows while still rejecting loopback/public/IMDS/query URLs.
+    const actualPort = companion.server.address().port;
+    const prevHostIp = process.env.COMPANION_HOST_IP;
+    process.env.COMPANION_HOST_IP = '192.168.1.10';
+    try {
+      const selfLanUrl = `http://192.168.1.10:${actualPort}`;
+      const qrWithSelfUrl = await fetch(`${baseUrl}/api/admin/device-setup/handoff`, {
+        method: 'POST',
+        headers: { 'X-Companion-Admin': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          qrPayload: JSON.stringify({
+            version: 1,
+            receiver_url: 'http://192.168.1.77:41230/api/v1/tv-pairing/config',
+            pairing_token: '0123456789abcdef0123456789abcdef',
+            device_name: 'Google TV Streamer',
+            expires_at_epoch_ms: Date.now() + 60_000,
+          }),
+          companionUrl: selfLanUrl,
+        }),
+      });
+      assert.equal(qrWithSelfUrl.status, 200);
+
+      for (const badCompanionUrl of [
+        `http://127.0.0.1:${actualPort}`,
+        `http://localhost:${actualPort}`,
+        'http://169.254.169.254:1982',
+        'http://8.8.8.8:1982',
+        `${selfLanUrl}/?foo=bar`,
+      ]) {
+        const badRes = await fetch(`${baseUrl}/api/admin/device-setup/handoff`, {
+          method: 'POST',
+          headers: { 'X-Companion-Admin': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            qrPayload: 'http://192.168.1.77:41230/setup#t=0123456789abcdef0123456789abcdef',
+            companionUrl: badCompanionUrl,
+          }),
+        });
+        assert.equal(badRes.status, 400, `Expected 400 for companionUrl=${badCompanionUrl}`);
+      }
+    } finally {
+      if (prevHostIp === undefined) delete process.env.COMPANION_HOST_IP;
+      else process.env.COMPANION_HOST_IP = prevHostIp;
+    }
   } finally {
     await companion.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

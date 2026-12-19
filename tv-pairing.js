@@ -8,7 +8,9 @@ const TV_PAIRING_CONFIG_PATH = '/api/v1/tv-pairing/config';
 const TV_PAIRING_INFO_PATH = '/api/v1/tv-pairing/info';
 const DEVICE_SETUP_HANDOFF_PATH = '/api/v1/device-setup/companion-handoff';
 const DEVICE_SETUP_PAGE_PATH = '/setup';
-const CROCKFORD_CODE_REGEX = /^[0-9A-HJKMNP-TV-Z]{6}$/;
+// Crockford Base32 excluding I, L, O. Also accepts U for compatibility with
+// SpatialFin Android <= 2.7.86 whose PairingSecrets alphabet included U.
+const CROCKFORD_CODE_REGEX = /^[0-9A-HJKMNP-Z]{6}$/;
 const HEX_PAIRING_TOKEN_REGEX = /^[0-9a-f]{32}$/i;
 
 function normalizeManualCode(value) {

@@ -18,7 +18,7 @@ const canLiveScan =
 function normalizeCode(value) {
   return String(value || '')
     .toUpperCase()
-    .replace(/[^0-9A-HJKMNP-TV-Z]/g, '')
+    .replace(/[^0-9A-HJKMNP-Z]/g, '')
     .slice(0, 6);
 }
 
@@ -162,6 +162,7 @@ export default function TvPairingModal({ config, onClose, onToast }) {
   const streamRef = useRef(null);
   const rafRef = useRef(0);
   const fileInputRef = useRef(null);
+  const scanActiveRef = useRef(false);
 
   const [confirm, setConfirm] = useState(null); // { candidate, sourceStep, qrPayload }
 
@@ -175,9 +176,16 @@ export default function TvPairingModal({ config, onClose, onToast }) {
   }, []);
 
   function stopLiveScan() {
+    scanActiveRef.current = false;
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
+    }
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+        videoRef.current.srcObject = null;
+      } catch (_) {}
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -190,6 +198,60 @@ export default function TvPairingModal({ config, onClose, onToast }) {
     if (step !== STEPS.scan) stopLiveScan();
     return stopLiveScan;
   }, [step]);
+
+  // Attach MediaStream to <video> AFTER setLiveScan(true) mounts it in the DOM.
+  useEffect(() => {
+    if (!liveScan) return undefined;
+    const stream = streamRef.current;
+    const video = videoRef.current;
+    if (!stream || !video) {
+      stopLiveScan();
+      return undefined;
+    }
+
+    let cancelled = false;
+    video.srcObject = stream;
+    video.setAttribute('playsinline', 'true');
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    const tick = () => {
+      if (cancelled || !streamRef.current || !videoRef.current) return;
+      const v = videoRef.current;
+      if (v.readyState >= 2 && v.videoWidth) {
+        canvas.width = v.videoWidth;
+        canvas.height = v.videoHeight;
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        const found = decodeImageData(ctx.getImageData(0, 0, canvas.width, canvas.height));
+        if (found) {
+          onDecoded(found);
+          return;
+        }
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    video.play()
+      .then(() => {
+        if (!cancelled && streamRef.current) {
+          rafRef.current = requestAnimationFrame(tick);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          stopLiveScan();
+          setError('Could not start live camera preview. Tap “Take a photo of the QR” instead.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+    };
+  }, [liveScan]);
 
   useEffect(() => {
     if (step !== STEPS.confirm || !selectedTarget || selectedTarget === '__share_only__') {
@@ -225,16 +287,22 @@ export default function TvPairingModal({ config, onClose, onToast }) {
   function onDecoded(text) {
     stopLiveScan();
     const parsed = parseQrPayload(text);
+    const hasReceiverPayload =
+      parsed &&
+      (parsed.isSetupUrl || (typeof parsed.receiver_url === 'string' && typeof parsed.pairing_token === 'string'));
+    if (!hasReceiverPayload) {
+      setError('That QR code is not a SpatialFin device pairing QR. Scan the QR shown on the TV setup screen.');
+      return;
+    }
+    setError('');
     setConfirm({
-      candidate: parsed
-        ? {
-            device_name: parsed.device_name,
-            receiver_url: parsed.receiver_url,
-            ip: parsed.ip,
-            port: parsed.port || hint?.port || DEFAULT_PAIRING_PORT,
-            expires_at_epoch_ms: parsed.expires_at_epoch_ms,
-          }
-        : { device_name: 'Device' },
+      candidate: {
+        device_name: parsed.device_name,
+        receiver_url: parsed.receiver_url,
+        ip: parsed.ip,
+        port: parsed.port || hint?.port || DEFAULT_PAIRING_PORT,
+        expires_at_epoch_ms: parsed.expires_at_epoch_ms,
+      },
       sourceStep: STEPS.scan,
       qrPayload: text,
     });
@@ -267,39 +335,18 @@ export default function TvPairingModal({ config, onClose, onToast }) {
       setError('Live camera needs HTTPS. Tap “Take a photo of the QR” instead.');
       return;
     }
+    scanActiveRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' } },
         audio: false,
       });
-      streamRef.current = stream;
-      setLiveScan(true);
-      const video = videoRef.current;
-      if (!video) {
-        stopLiveScan();
+      if (!scanActiveRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
         return;
       }
-      video.srcObject = stream;
-      video.setAttribute('playsinline', 'true');
-      await video.play();
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      const tick = () => {
-        if (!streamRef.current || !videoRef.current) return;
-        const v = videoRef.current;
-        if (v.readyState >= 2 && v.videoWidth) {
-          canvas.width = v.videoWidth;
-          canvas.height = v.videoHeight;
-          ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-          const found = decodeImageData(ctx.getImageData(0, 0, canvas.width, canvas.height));
-          if (found) {
-            onDecoded(found);
-            return;
-          }
-        }
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      rafRef.current = requestAnimationFrame(tick);
+      streamRef.current = stream;
+      setLiveScan(true);
     } catch (_) {
       stopLiveScan();
       setError('Could not open the camera. Tap “Take a photo of the QR” instead.');
