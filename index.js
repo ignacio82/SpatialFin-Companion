@@ -3513,14 +3513,48 @@ function createCompanionApp(options = {}) {
     }
   });
 
+  function validateAppLockPolicyPrefs(prefsMap, label, errors) {
+    if (!prefsMap || typeof prefsMap !== 'object' || Array.isArray(prefsMap)) return;
+    if (Object.prototype.hasOwnProperty.call(prefsMap, 'pref_app_lock_wipe_on_fail')) {
+      const rawWipe = prefsMap.pref_app_lock_wipe_on_fail;
+      if (
+        rawWipe !== null &&
+        rawWipe !== undefined &&
+        typeof rawWipe !== 'boolean' &&
+        rawWipe !== 'true' &&
+        rawWipe !== 'false'
+      ) {
+        errors.push(`${label}.pref_app_lock_wipe_on_fail must be a boolean, "true", "false", or null.`);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(prefsMap, 'pref_app_lock_max_attempts')) {
+      const rawAttempts = prefsMap.pref_app_lock_max_attempts;
+      if (rawAttempts !== null && rawAttempts !== undefined) {
+        let valid = false;
+        if (typeof rawAttempts === 'number') {
+          valid = Number.isInteger(rawAttempts) && rawAttempts >= 1 && rawAttempts <= 10;
+        } else if (typeof rawAttempts === 'string' && /^(?:[1-9]|10)$/.test(rawAttempts)) {
+          valid = true;
+        }
+        if (!valid) {
+          errors.push(`${label}.pref_app_lock_max_attempts must be an integer between 1 and 10 (or null).`);
+        }
+      }
+    }
+  }
+
   function validateConfigPatch(body) {
     const errors = [];
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return { errors: ['Request body must be a JSON object.'] };
     }
     const { globalPreferences, devicePreferences, servers, networkShares } = body;
-    if (globalPreferences !== undefined && (typeof globalPreferences !== 'object' || Array.isArray(globalPreferences) || globalPreferences === null)) {
-      errors.push('globalPreferences must be an object.');
+    if (globalPreferences !== undefined) {
+      if (typeof globalPreferences !== 'object' || Array.isArray(globalPreferences) || globalPreferences === null) {
+        errors.push('globalPreferences must be an object.');
+      } else {
+        validateAppLockPolicyPrefs(globalPreferences, 'globalPreferences', errors);
+      }
     }
     if (devicePreferences !== undefined) {
       if (typeof devicePreferences !== 'object' || Array.isArray(devicePreferences) || devicePreferences === null) {
@@ -3533,6 +3567,8 @@ function createCompanionApp(options = {}) {
           }
           if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
             errors.push(`devicePreferences["${deviceId}"] must be an object.`);
+          } else {
+            validateAppLockPolicyPrefs(overrides, `devicePreferences["${deviceId}"]`, errors);
           }
         }
       }
@@ -3550,6 +3586,17 @@ function createCompanionApp(options = {}) {
         } else if (Array.isArray(server.users)) {
           server.users.forEach((user, uIdx) => {
             if (!user || typeof user !== 'object' || Array.isArray(user)) return;
+            if (user.preferences !== undefined && user.preferences !== null) {
+              if (typeof user.preferences !== 'object' || Array.isArray(user.preferences)) {
+                errors.push(`servers[${idx}].users[${uIdx}].preferences must be an object.`);
+              } else {
+                validateAppLockPolicyPrefs(
+                  user.preferences,
+                  `servers[${idx}].users[${uIdx}].preferences`,
+                  errors
+                );
+              }
+            }
             if (user.musicAssistant !== undefined && user.musicAssistant !== null) {
               const ma = user.musicAssistant;
               if (typeof ma !== 'object' || Array.isArray(ma) || typeof ma.url !== 'string') {
@@ -3697,6 +3744,11 @@ function createCompanionApp(options = {}) {
       const body = req.body;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return res.status(400).json({ error: 'Body must be an object of preference key/value pairs', error_code: 'invalid_request' });
+      }
+      const policyErrors = [];
+      validateAppLockPolicyPrefs(body, `devicePreferences["${deviceId}"]`, policyErrors);
+      if (policyErrors.length > 0) {
+        return res.status(400).json({ error: 'Invalid device preference payload', error_code: 'invalid_request', details: policyErrors });
       }
       const confirmDropUnmatchedSecrets = body.confirmDropUnmatchedSecrets === true;
 

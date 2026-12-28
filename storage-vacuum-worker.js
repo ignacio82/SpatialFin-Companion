@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parentPort, workerData } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
-const { LOCAL_ONLY_PREF_KEYS, FORBIDDEN_KEYS } = require('./config-redaction');
+const { isLocalOnlyPrefKey, FORBIDDEN_KEYS } = require('./config-redaction');
 
 function guardedChmod(targetPath, mode) {
   try {
@@ -56,7 +56,7 @@ function scrubPreferenceMapInPlace(prefs) {
   if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return false;
   let changed = false;
   for (const key of Object.keys(prefs)) {
-    if (FORBIDDEN_KEYS.has(key) || LOCAL_ONLY_PREF_KEYS.has(key)) {
+    if (FORBIDDEN_KEYS.has(key) || isLocalOnlyPrefKey(key)) {
       delete prefs[key];
       changed = true;
     }

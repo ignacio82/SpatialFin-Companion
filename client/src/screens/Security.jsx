@@ -11,8 +11,49 @@ const KEYS = {
   attempts: 'pref_app_lock_max_attempts',
 };
 
+const ATTEMPT_PRESETS = [3, 5, 8, 10];
+const DEFAULT_ATTEMPTS = 5;
+
 function hasPolicy(map) {
   return Boolean(map && (map[KEYS.wipe] !== undefined || map[KEYS.attempts] !== undefined));
+}
+
+function parseAttempts(raw, fallback = DEFAULT_ATTEMPTS) {
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 1 && n <= 10) return n;
+  return fallback;
+}
+
+function isLegacyAttempts(value) {
+  return Number.isInteger(value) && value >= 1 && value < ATTEMPT_PRESETS[0];
+}
+
+function formatLegacyLabel(value) {
+  return value === 1 ? '1 attempt (legacy)' : `${value} attempts (legacy)`;
+}
+
+function AttemptSelect({ id, value, disabled, onChange }) {
+  const numericValue = parseAttempts(value, DEFAULT_ATTEMPTS);
+  const showLegacy = isLegacyAttempts(numericValue);
+  return (
+    <select
+      id={id}
+      className="input"
+      value={String(numericValue)}
+      onChange={(e) => onChange(parseAttempts(e.target.value, DEFAULT_ATTEMPTS))}
+      style={{ width: 170 }}
+      disabled={disabled}
+    >
+      {showLegacy && (
+        <option value={String(numericValue)}>{formatLegacyLabel(numericValue)}</option>
+      )}
+      {ATTEMPT_PRESETS.map((preset) => (
+        <option key={preset} value={String(preset)}>
+          {preset} attempts{preset === DEFAULT_ATTEMPTS ? ' (default)' : ''}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 export default function Security({ config, reloadConfig, onToast }) {
@@ -21,7 +62,7 @@ export default function Security({ config, reloadConfig, onToast }) {
   const [draftBaseVersion, setDraftBaseVersion] = useState(() => config?.configVersion ?? null);
   const [enforced, setEnforced] = useState(() => hasPolicy(gp));
   const [wipe, setWipe] = useState(() => gp[KEYS.wipe] === 'true');
-  const [attempts, setAttempts] = useState(() => Number(gp[KEYS.attempts] || 3));
+  const [attempts, setAttempts] = useState(() => parseAttempts(gp[KEYS.attempts], DEFAULT_ATTEMPTS));
   const [dirty, setDirty] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [devices, setDevices] = useState([]);
@@ -35,7 +76,7 @@ export default function Security({ config, reloadConfig, onToast }) {
       setDraftBaseVersion(config?.configVersion ?? null);
       setEnforced(hasPolicy(nextGp));
       setWipe(nextGp[KEYS.wipe] === 'true');
-      setAttempts(Number(nextGp[KEYS.attempts] || 3));
+      setAttempts(parseAttempts(nextGp[KEYS.attempts], DEFAULT_ATTEMPTS));
     }
   }, [config, dirty]);
 
@@ -58,7 +99,7 @@ export default function Security({ config, reloadConfig, onToast }) {
     setDraftBaseVersion((latest || config)?.configVersion ?? null);
     setEnforced(hasPolicy(nextGp));
     setWipe(nextGp[KEYS.wipe] === 'true');
-    setAttempts(Number(nextGp[KEYS.attempts] || 3));
+    setAttempts(parseAttempts(nextGp[KEYS.attempts], DEFAULT_ATTEMPTS));
     setDirty(false);
   }
 
@@ -69,7 +110,7 @@ export default function Security({ config, reloadConfig, onToast }) {
       const nextPrefs = { ...baseGlobalPrefs };
       if (enforced) {
         nextPrefs[KEYS.wipe] = wipe ? 'true' : 'false';
-        nextPrefs[KEYS.attempts] = String(Math.min(3, Math.max(1, Number(attempts) || 3)));
+        nextPrefs[KEYS.attempts] = String(parseAttempts(attempts, DEFAULT_ATTEMPTS));
       } else {
         nextPrefs[KEYS.wipe] = null;
         nextPrefs[KEYS.attempts] = null;
@@ -104,7 +145,7 @@ export default function Security({ config, reloadConfig, onToast }) {
       } else {
         const body = {
           [KEYS.wipe]: override.wipe ? 'true' : 'false',
-          [KEYS.attempts]: String(Math.min(3, Math.max(1, Number(override.attempts) || 3))),
+          [KEYS.attempts]: String(parseAttempts(override.attempts, DEFAULT_ATTEMPTS)),
         };
         await api.setDevicePrefs(deviceId, body, override.baseVersion ?? config?.configVersion);
         onToast?.('Override pushed to device', 'success');
@@ -152,7 +193,9 @@ export default function Security({ config, reloadConfig, onToast }) {
         <div className="setting-row">
           <div>
             <div className="lbl">Push global failed-PIN policy</div>
-            <div className="desc">App Lock enrollment (Biometric / PIN) is configured locally on each device. When enabled here, enrolled devices adopt this wipe-on-failure policy.</div>
+            <div className="desc">
+              SpatialFin PIN enrollment and secondary Wipe PIN (duress) are configured locally on each device and never sync to Companion. When enabled here, devices enrolled in SpatialFin PIN mode adopt this wipe-on-failure policy.
+            </div>
           </div>
           <div className="ctl">
             <Toggle on={enforced} onChange={(v) => { setDirty(true); setEnforced(v); }}/>
@@ -161,8 +204,8 @@ export default function Security({ config, reloadConfig, onToast }) {
 
         <div className="setting-row">
           <div>
-            <div className="lbl">Wipe app data on failed PIN attempts</div>
-            <div className="desc">Applies to devices with App Lock enabled locally.</div>
+            <div className="lbl">Wipe data on failed PIN</div>
+            <div className="desc">Applies to devices using SpatialFin PIN mode.</div>
           </div>
           <div className="ctl">
             <Toggle on={wipe} onChange={(v) => { setDirty(true); setWipe(v); }} disabled={!enforced}/>
@@ -172,19 +215,16 @@ export default function Security({ config, reloadConfig, onToast }) {
         <div className="setting-row">
           <div>
             <label className="lbl" htmlFor="sec-max-attempts">Allowed PIN attempts before wipe</label>
-            <div className="desc">1 – 3 (default 3).</div>
+            <div className="desc">
+              Choose 3, 5 (default), 8, or 10. Limits above 3 require SpatialFin 3.2+; older app versions enforce at most 3 attempts.
+            </div>
           </div>
           <div className="ctl">
-            <input
+            <AttemptSelect
               id="sec-max-attempts"
-              className="input"
-              type="number"
-              min="1"
-              max="3"
               value={attempts}
-              onChange={(e) => { setDirty(true); setAttempts(e.target.value); }}
-              style={{ width: 80 }}
               disabled={!enforced}
+              onChange={(val) => { setDirty(true); setAttempts(val); }}
             />
           </div>
         </div>
@@ -213,7 +253,7 @@ export default function Security({ config, reloadConfig, onToast }) {
             <thead>
               <tr>
                 <th>Device</th>
-                <th style={{ width: 170 }}>Policy</th>
+                <th style={{ width: 190 }}>Policy</th>
                 <th style={{ width: 150 }}>Last Seen</th>
                 <th style={{ width: 90 }}/>
               </tr>
@@ -223,6 +263,7 @@ export default function Security({ config, reloadConfig, onToast }) {
                 const id = d.deviceId || d.id;
                 const overrides = devicePrefs[id] || {};
                 const hasCustom = hasPolicy(overrides);
+                const parsedAttempts = parseAttempts(overrides[KEYS.attempts], DEFAULT_ATTEMPTS);
                 return (
                   <tr key={id}>
                     <td>
@@ -234,7 +275,7 @@ export default function Security({ config, reloadConfig, onToast }) {
                     <td>
                       {hasCustom ? (
                         <span className="chip warn">
-                          <span className="dot"/> Custom ({overrides[KEYS.wipe] === 'true' ? `wipe after ${overrides[KEYS.attempts] || 3}` : 'no wipe'})
+                          <span className="dot"/> Custom ({overrides[KEYS.wipe] === 'true' ? `wipe after ${parsedAttempts}` : 'no wipe'})
                         </span>
                       ) : (
                         <span className="muted">inherits global</span>
@@ -252,7 +293,7 @@ export default function Security({ config, reloadConfig, onToast }) {
                           name: d.name || d.deviceName || id,
                           enforced: hasCustom,
                           wipe: overrides[KEYS.wipe] === 'true',
-                          attempts: Number(overrides[KEYS.attempts] || 3),
+                          attempts: parseAttempts(overrides[KEYS.attempts], DEFAULT_ATTEMPTS),
                           baseVersion: config?.configVersion ?? null,
                         })}
                       >
@@ -318,23 +359,22 @@ function DeviceOverrideModal({ state, onChange, onSave, onClear, onClose, busy }
         {state.enforced && (
           <>
             <div className="setting-row">
-              <div><label className="lbl" htmlFor="dev-override-wipe">Wipe on failed PIN</label></div>
+              <div><label className="lbl" htmlFor="dev-override-wipe">Wipe data on failed PIN</label></div>
               <div className="ctl">
                 <Toggle on={state.wipe} onChange={(v) => onChange({ ...state, wipe: v })}/>
               </div>
             </div>
             <div className="setting-row">
-              <div><label className="lbl" htmlFor="dev-override-attempts">Max attempts (1–3)</label></div>
+              <div>
+                <label className="lbl" htmlFor="dev-override-attempts">Allowed PIN attempts</label>
+                <div className="desc">Limits above 3 require SpatialFin 3.2+.</div>
+              </div>
               <div className="ctl">
-                <input
+                <AttemptSelect
                   id="dev-override-attempts"
-                  className="input"
-                  type="number"
-                  min="1"
-                  max="3"
                   value={state.attempts}
-                  onChange={(e) => onChange({ ...state, attempts: e.target.value })}
-                  style={{ width: 80 }}
+                  disabled={false}
+                  onChange={(val) => onChange({ ...state, attempts: val })}
                 />
               </div>
             </div>

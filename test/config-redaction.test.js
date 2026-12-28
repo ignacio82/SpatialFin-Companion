@@ -10,6 +10,7 @@ const { WebSocket } = require('ws');
 
 const {
   SECRET_PLACEHOLDER,
+  isLocalOnlyPrefKey,
   redactConfigForExport,
   restoreRedactedSecrets,
   scrubApiKeyFromText,
@@ -407,6 +408,48 @@ test('HTTP security boundary: /healthz, 410 /credentials, CSRF, If-Match, CORS, 
     assert.match(rawResp, /^HTTP\/1\.1 (400|401|403)/);
   } finally {
     await companion.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('isLocalOnlyPrefKey fail-closed strips every non-allowlisted pref_app_lock_* key on save', async () => {
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_wipe_on_fail'), false);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_max_attempts'), false);
+  assert.equal(isLocalOnlyPrefKey('pref_content_encryption_enabled'), true);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_duress_enabled'), true);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_duress_pin_hash'), true);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_duress_pin_salt'), true);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_duress_pin_kdf_params'), true);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_biometric_quick_unlock'), true);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_pending_mode'), true);
+  assert.equal(isLocalOnlyPrefKey('pref_app_lock_future_unknown_secret'), true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-comp-localonly-'));
+  const storage = createStorage({ rootDir: tmpDir, defaultPreferences: {} });
+  try {
+    const cfg = storage.getConfig();
+    storage.saveConfig({
+      ...cfg,
+      globalPreferences: {
+        pref_app_lock_wipe_on_fail: 'true',
+        pref_app_lock_max_attempts: '8',
+        pref_app_lock_duress_pin_hash: 'secret-duress-hash',
+        pref_app_lock_biometric_quick_unlock: 'true',
+        pref_app_lock_pending_pin_salt: 'salt',
+        pref_app_lock_unknown_future: '1',
+        pref_content_encryption_enabled: 'true',
+      },
+    });
+    const reloaded = storage.getConfig();
+    assert.equal(reloaded.globalPreferences.pref_app_lock_wipe_on_fail, 'true');
+    assert.equal(reloaded.globalPreferences.pref_app_lock_max_attempts, '8');
+    assert.equal(reloaded.globalPreferences.pref_app_lock_duress_pin_hash, undefined);
+    assert.equal(reloaded.globalPreferences.pref_app_lock_biometric_quick_unlock, undefined);
+    assert.equal(reloaded.globalPreferences.pref_app_lock_pending_pin_salt, undefined);
+    assert.equal(reloaded.globalPreferences.pref_app_lock_unknown_future, undefined);
+    assert.equal(reloaded.globalPreferences.pref_content_encryption_enabled, undefined);
+  } finally {
+    await storage.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

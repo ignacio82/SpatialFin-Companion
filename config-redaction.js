@@ -17,14 +17,41 @@ const SCOPED_ONLY_SECRET_PREF_KEYS = new Set([
   'pref_voice_assistant_cloud_api_key',
 ]);
 
+const SYNCABLE_APP_LOCK_POLICY_KEYS = new Set([
+  'pref_app_lock_wipe_on_fail',
+  'pref_app_lock_max_attempts',
+]);
+
 const LOCAL_ONLY_PREF_KEYS = new Set([
   'pref_app_lock_mode',
   'pref_app_lock_enabled',
+  'pref_app_lock_credential_id',
+  'pref_app_lock_user_handle',
   'pref_app_lock_pin_hash',
   'pref_app_lock_pin_salt',
   'pref_app_lock_pin_kdf_params',
+  'pref_app_lock_biometric_quick_unlock',
+  'pref_app_lock_duress_enabled',
+  'pref_app_lock_duress_pin_hash',
+  'pref_app_lock_duress_pin_salt',
+  'pref_app_lock_duress_pin_kdf_params',
+  'pref_app_lock_dek_reset_pending',
+  'pref_app_lock_pending_mode',
+  'pref_app_lock_pending_dek_digest',
+  'pref_app_lock_pending_pin_hash',
+  'pref_app_lock_pending_pin_salt',
+  'pref_app_lock_pending_pin_kdf_params',
   'pref_content_encryption_enabled',
 ]);
+
+function isLocalOnlyPrefKey(key) {
+  if (typeof key !== 'string' || key.length === 0) return false;
+  if (key === 'pref_content_encryption_enabled') return true;
+  if (key.startsWith('pref_app_lock_')) {
+    return !SYNCABLE_APP_LOCK_POLICY_KEYS.has(key);
+  }
+  return LOCAL_ONLY_PREF_KEYS.has(key);
+}
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -696,7 +723,9 @@ function isolateUserPreferencesForDevice(userPreferences, { deviceOverrodeSeerrU
 module.exports = {
   SECRET_PLACEHOLDER,
   SECRET_PREF_KEYS,
+  SYNCABLE_APP_LOCK_POLICY_KEYS,
   LOCAL_ONLY_PREF_KEYS,
+  isLocalOnlyPrefKey,
   FORBIDDEN_KEYS,
   isValidMapKey,
   normalizeId,

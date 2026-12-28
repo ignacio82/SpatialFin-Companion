@@ -5,7 +5,7 @@ const net = require('node:net');
 const { Worker } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
 const { normalizeNetworkShare } = require('./network-shares');
-const { LOCAL_ONLY_PREF_KEYS, FORBIDDEN_KEYS } = require('./config-redaction');
+const { isLocalOnlyPrefKey, FORBIDDEN_KEYS } = require('./config-redaction');
 const {
   stripBrackets,
   normalizeHostForMatch,
@@ -950,7 +950,7 @@ function createStorage(options) {
     if (!rawPrefs || typeof rawPrefs !== 'object' || Array.isArray(rawPrefs)) return clean;
     for (const [k, v] of Object.entries(rawPrefs)) {
       if (typeof k !== 'string' || k.length === 0 || FORBIDDEN_KEYS.has(k)) continue;
-      if (LOCAL_ONLY_PREF_KEYS.has(k)) continue;
+      if (isLocalOnlyPrefKey(k)) continue;
       if (v === null) {
         if (preserveNull) clean[k] = null;
         continue;
